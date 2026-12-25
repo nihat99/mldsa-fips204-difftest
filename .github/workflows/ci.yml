@@ -32,5 +32,10 @@ jobs:
       - name: Run unit and integration tests
         run: cargo test --all-targets
 
-      - name: Run CLI differential campaign (100 iterations + committed vectors)
-        run: cargo run --release -- --verify-vectors vectors/adversarial_vectors.json --iterations 100
+      - name: Run CLI conformance & differential campaign (100 iterations + all committed suites)
+        run: >
+          cargo run --release --
+          --verify-vectors vectors/adversarial_vectors.json
+          --verify-wycheproof vectors/wycheproof_isolating_vectors.json
+          --verify-acvp vectors/nist_acvp_vectors.json
+          --iterations 100

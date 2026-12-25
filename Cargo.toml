@@ -1,0 +1,19 @@
+[package]
+name = "mldsa-fips204-difftest"
+version = "0.1.0"
+edition = "2024"
+description = "Cross-implementation differential tester and Wycheproof-style adversarial vector suite for FIPS 204 (ML-DSA-44, ML-DSA-65, ML-DSA-87)"
+license = "MIT"
+repository = "https://github.com/nihat99/mldsa-fips204-difftest"
+keywords = ["cryptography", "ml-dsa", "fips204", "post-quantum", "differential-testing"]
+categories = ["cryptography", "development-tools::testing"]
+
+[dependencies]
+ml-dsa = "0.1.1"
+fips204 = "0.5.2"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.9"
+rand_chacha = "0.9"
+clap = { version = "4", features = ["derive"] }

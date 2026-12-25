@@ -2,7 +2,10 @@ use crate::params::ParamSet;
 use fips204::traits::{
     KeyGen as FipsKeyGen, SerDes, Signer as FipsSigner, Verifier as FipsVerifier,
 };
-use ml_dsa::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Signature, SigningKey, VerifyingKey};
+use ml_dsa::{
+    ExpandedSigningKey, ExpandedSigningKeyBytes, MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Signature,
+    SigningKey, VerifyingKey,
+};
 
 /// Identifier for each independent Rust FIPS 204 implementation under test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +74,22 @@ fn rc_sign_deterministic<P: MlDsaParams>(
     let sk = SigningKey::<P>::from_seed(&seed);
     let sig = sk
         .expanded_key()
+        .sign_deterministic(msg, ctx)
+        .map_err(|e| format!("{e}"))?;
+    Ok(sig.encode().as_slice().to_vec())
+}
+
+fn rc_sign_deterministic_from_sk<P: MlDsaParams>(
+    sk_bytes: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+) -> Result<Vec<u8>, String> {
+    let enc_sk = ExpandedSigningKeyBytes::<P>::try_from(sk_bytes)
+        .map_err(|_| format!("invalid secret key length: {}", sk_bytes.len()))?;
+    // Required to verify NIST ACVP ML-DSA-sigGen-FIPS204 vectors, which supply expanded sk bytes.
+    #[allow(deprecated)]
+    let expanded = ExpandedSigningKey::<P>::from_expanded(&enc_sk);
+    let sig = expanded
         .sign_deterministic(msg, ctx)
         .map_err(|e| format!("{e}"))?;
     Ok(sig.encode().as_slice().to_vec())
@@ -149,6 +168,47 @@ fn fips_sign_deterministic(
         }
         ParamSet::MlDsa87 => {
             let (_pk, sk) = fips204::ml_dsa_87::KG::keygen_from_seed(xi);
+            sk.try_sign_with_seed(&rnd, msg, ctx)
+                .map(|s| s.to_vec())
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
+fn fips_sign_deterministic_from_sk(
+    param: ParamSet,
+    sk_bytes: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+) -> Result<Vec<u8>, String> {
+    let rnd = [0u8; 32];
+    match param {
+        ParamSet::MlDsa44 => {
+            let arr: [u8; fips204::ml_dsa_44::SK_LEN] = sk_bytes
+                .try_into()
+                .map_err(|_| format!("invalid sk length: {}", sk_bytes.len()))?;
+            let sk =
+                fips204::ml_dsa_44::PrivateKey::try_from_bytes(arr).map_err(|e| e.to_string())?;
+            sk.try_sign_with_seed(&rnd, msg, ctx)
+                .map(|s| s.to_vec())
+                .map_err(|e| e.to_string())
+        }
+        ParamSet::MlDsa65 => {
+            let arr: [u8; fips204::ml_dsa_65::SK_LEN] = sk_bytes
+                .try_into()
+                .map_err(|_| format!("invalid sk length: {}", sk_bytes.len()))?;
+            let sk =
+                fips204::ml_dsa_65::PrivateKey::try_from_bytes(arr).map_err(|e| e.to_string())?;
+            sk.try_sign_with_seed(&rnd, msg, ctx)
+                .map(|s| s.to_vec())
+                .map_err(|e| e.to_string())
+        }
+        ParamSet::MlDsa87 => {
+            let arr: [u8; fips204::ml_dsa_87::SK_LEN] = sk_bytes
+                .try_into()
+                .map_err(|_| format!("invalid sk length: {}", sk_bytes.len()))?;
+            let sk =
+                fips204::ml_dsa_87::PrivateKey::try_from_bytes(arr).map_err(|e| e.to_string())?;
             sk.try_sign_with_seed(&rnd, msg, ctx)
                 .map(|s| s.to_vec())
                 .map_err(|e| e.to_string())
@@ -248,6 +308,24 @@ pub fn sign_deterministic(
             ParamSet::MlDsa87 => rc_sign_deterministic::<MlDsa87>(xi, msg, ctx),
         },
         Backend::Fips204 => fips_sign_deterministic(param, xi, msg, ctx),
+    }
+}
+
+/// Run deterministic FIPS 204 ML-DSA.Sign(sk, M, ctx) with rnd = 0^32 from an expanded secret key.
+pub fn sign_deterministic_from_sk(
+    backend: Backend,
+    param: ParamSet,
+    sk_bytes: &[u8],
+    msg: &[u8],
+    ctx: &[u8],
+) -> Result<Vec<u8>, String> {
+    match backend {
+        Backend::RustCryptoMlDsa => match param {
+            ParamSet::MlDsa44 => rc_sign_deterministic_from_sk::<MlDsa44>(sk_bytes, msg, ctx),
+            ParamSet::MlDsa65 => rc_sign_deterministic_from_sk::<MlDsa65>(sk_bytes, msg, ctx),
+            ParamSet::MlDsa87 => rc_sign_deterministic_from_sk::<MlDsa87>(sk_bytes, msg, ctx),
+        },
+        Backend::Fips204 => fips_sign_deterministic_from_sk(param, sk_bytes, msg, ctx),
     }
 }
 

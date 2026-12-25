@@ -13,7 +13,7 @@ pub enum MutationKind {
     HintAllFf,
     HintZeroed,
 
-    // --- Response vector z (FIPS 204 Algorithm 17 / ||z||_inf < gamma1 - beta) ---
+    // --- Response vector z (structural / decoding mutations; see Wycheproof vectors for isolated norm checks) ---
     ZCoeffExactPositiveBound,
     ZCoeffExactNegativeBound,
     ZCoeffMaxPositiveGamma1,
@@ -91,7 +91,7 @@ impl MutationKind {
             | MutationKind::ZCoeffExactNegativeBound
             | MutationKind::ZCoeffMaxPositiveGamma1
             | MutationKind::ZCoeffMaxNegative
-            | MutationKind::ZSingleBitFlip => "z_norm_bound",
+            | MutationKind::ZSingleBitFlip => "z_structural_mutation",
 
             MutationKind::CTildeBitFlipFirst
             | MutationKind::CTildeBitFlipLast
@@ -118,7 +118,7 @@ impl MutationKind {
     pub const fn description(self) -> &'static str {
         match self {
             MutationKind::HintNonZeroTrailingPadding => {
-                "Non-zero trailing padding byte in hint vector h[y[k-1]..omega] (classic malleability / consensus-split bug)"
+                "Non-zero trailing padding byte in hint vector h[y[k-1]..omega] (isolates unused-tail zero check)"
             }
             MutationKind::HintExcessWeightOmegaPlusOne => {
                 "Hint cumulative count y[k-1] = omega + 1 (exceeds max weight omega)"
@@ -130,24 +130,24 @@ impl MutationKind {
                 "Hint cumulative counts non-monotonic: y[0] > y[1]"
             }
             MutationKind::HintDuplicateIndexInPoly => {
-                "Duplicate hint index within polynomial 0 (violates strict monotonicity)"
+                "Repeats an existing hint index in place while preserving the decoded hint bitvector (isolates strict hint ordering)"
             }
             MutationKind::HintDescendingIndexInPoly => {
-                "Descending hint indices [20, 10] within polynomial 0 (violates strict monotonicity)"
+                "Swaps two existing adjacent hint indices in place while preserving the decoded hint bitvector (isolates strict hint ordering)"
             }
             MutationKind::HintAllFf => "Hint section overwritten with 0xFF bytes",
             MutationKind::HintZeroed => "Hint section completely zeroed out",
             MutationKind::ZCoeffExactPositiveBound => {
-                "z[0][0] set to +(gamma1 - beta) (exact invalid positive infinity-norm boundary)"
+                "z[0][0] overwritten with +(gamma1 - beta) (structural decoding mutation; also alters c_tilde)"
             }
             MutationKind::ZCoeffExactNegativeBound => {
-                "z[0][0] set to -(gamma1 - beta) (exact invalid negative infinity-norm boundary)"
+                "z[0][0] overwritten with -(gamma1 - beta) (structural decoding mutation; also alters c_tilde)"
             }
             MutationKind::ZCoeffMaxPositiveGamma1 => {
-                "z[0][0] set to +gamma1 (encoded as 0; violates ||z||_inf < gamma1 - beta)"
+                "z[0][0] overwritten with +gamma1 (encoded as 0; structural decoding mutation; also alters c_tilde)"
             }
             MutationKind::ZCoeffMaxNegative => {
-                "z[0][0] set to -(gamma1 - 1) (encoded as 2*gamma1 - 1; violates ||z||_inf < gamma1 - beta)"
+                "z[0][0] overwritten with -(gamma1 - 1) (encoded as 2*gamma1 - 1; structural decoding mutation; also alters c_tilde)"
             }
             MutationKind::ZSingleBitFlip => "Single bit flip inside packed response vector z",
             MutationKind::CTildeBitFlipFirst => {
@@ -184,6 +184,57 @@ pub struct MutatedCase {
     pub msg: Vec<u8>,
     pub ctx: Vec<u8>,
     pub sig: Vec<u8>,
+}
+
+/// Return true if `sig` has at least one polynomial with >= 2 hint indices and at least one
+/// spare hint slot (`used < omega`), allowing `HintDescendingIndexInPoly`,
+/// `HintDuplicateIndexInPoly`, and `HintNonZeroTrailingPadding` to isolate their checks
+/// without changing the decoded hint bitvector or recomputed `c_tilde`.
+pub fn can_isolate_hint_order(param: ParamSet, sig: &[u8]) -> bool {
+    let spec = param.spec();
+    if sig.len() != spec.sig_len {
+        return false;
+    }
+    let y_start = spec.c_tilde_len + spec.z_len + spec.omega;
+    let used = sig[y_start + spec.k - 1] as usize;
+    if used >= spec.omega {
+        return false;
+    }
+    let mut prev = 0usize;
+    for p in 0..spec.k {
+        let end = sig[y_start + p] as usize;
+        if end < prev || end > spec.omega {
+            return false;
+        }
+        if end - prev >= 2 {
+            return true;
+        }
+        prev = end;
+    }
+    false
+}
+
+/// Find the first polynomial in `sig` containing at least `min_hints` indices, returning
+/// `(poly_idx, start_offset, end_offset)`.
+fn find_poly_with_hints(
+    param: ParamSet,
+    sig: &[u8],
+    min_hints: usize,
+) -> Option<(usize, usize, usize)> {
+    let spec = param.spec();
+    let y_start = spec.c_tilde_len + spec.z_len + spec.omega;
+    let mut prev = 0usize;
+    for p in 0..spec.k {
+        let end = sig[y_start + p] as usize;
+        if end < prev || end > spec.omega {
+            return None;
+        }
+        if end - prev >= min_hints {
+            return Some((p, prev, end));
+        }
+        prev = end;
+    }
+    None
 }
 
 /// Overwrite coefficient 0 of polynomial 0 in the packed z vector with raw unsigned encoded_val.
@@ -253,23 +304,41 @@ pub fn apply_mutation(
             out_sig[y_start + 1] = 1;
         }
         MutationKind::HintDuplicateIndexInPoly => {
-            for b in &mut out_sig[h_start..h_start + spec.omega] {
-                *b = 0;
-            }
-            out_sig[h_start] = 10;
-            out_sig[h_start + 1] = 10;
-            for i in 0..spec.k {
-                out_sig[y_start + i] = 2;
+            let used = out_sig[y_start + spec.k - 1] as usize;
+            if used < spec.omega
+                && let Some((poly_idx, start, _end)) = find_poly_with_hints(param, &out_sig, 1)
+            {
+                // Repeat an existing hint index in place so a lenient decoder reconstructs
+                // the identical hint bitvector and recomputes the identical c_tilde.
+                out_sig.copy_within(h_start + start..h_start + used, h_start + start + 1);
+                for i in poly_idx..spec.k {
+                    out_sig[y_start + i] += 1;
+                }
+            } else {
+                for b in &mut out_sig[h_start..h_start + spec.omega] {
+                    *b = 0;
+                }
+                out_sig[h_start] = 10;
+                out_sig[h_start + 1] = 10;
+                for i in 0..spec.k {
+                    out_sig[y_start + i] = 2;
+                }
             }
         }
         MutationKind::HintDescendingIndexInPoly => {
-            for b in &mut out_sig[h_start..h_start + spec.omega] {
-                *b = 0;
-            }
-            out_sig[h_start] = 20;
-            out_sig[h_start + 1] = 10;
-            for i in 0..spec.k {
-                out_sig[y_start + i] = 2;
+            if let Some((_poly_idx, start, _end)) = find_poly_with_hints(param, &out_sig, 2) {
+                // Swap two adjacent existing hint indices in place so a lenient decoder
+                // reconstructs the identical hint bitvector and recomputes the identical c_tilde.
+                out_sig.swap(h_start + start, h_start + start + 1);
+            } else {
+                for b in &mut out_sig[h_start..h_start + spec.omega] {
+                    *b = 0;
+                }
+                out_sig[h_start] = 20;
+                out_sig[h_start + 1] = 10;
+                for i in 0..spec.k {
+                    out_sig[y_start + i] = 2;
+                }
             }
         }
         MutationKind::HintAllFf => {

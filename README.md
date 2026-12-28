@@ -6,6 +6,8 @@ Compares two independent pure-Rust FIPS 204 implementations head-to-head and ver
 - **[`ml-dsa`](https://crates.io/crates/ml-dsa)** (RustCrypto, locked to `0.1.3` in `Cargo.lock`)
 - **[`fips204`](https://crates.io/crates/fips204)** (Integrity Chain / pure-Rust FIPS 204, locked to `0.5.2` in `Cargo.lock`)
 
+`mldsa-fips204-difftest` is listed in [AppliedPQC/awesome-pqc](https://github.com/AppliedPQC/awesome-pqc#test-vectors-and-conformance) under **Test vectors and conformance**.
+
 ## Why ML-DSA Canonicality Matters for Consensus Engines
 
 Modern post-quantum L1s, validator networks, and Rust consensus frameworks adopting ML-DSA for validator attestations and transaction signatures face **consensus-splitting and signature-malleability bugs** that happy-path unit tests miss:
